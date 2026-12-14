@@ -36,19 +36,28 @@ def run_agent_step(
       Verifier (`3.5-flash-lite`)* cho riêng bước nhạy cảm (vẫn trong trần 3 calls/bước)?
     """
     _ = snapshot
-    # [Bước TODO 6.1]: Tùy chọn nâng cấp — xử lý JSON lỗi, kết hợp `llm_tools["call_decision"]`,
-    # hoặc thêm bước Verifier kiểm tra lại hành động rủi ro cao trước khi trả về.
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
     send_img = bool(route.get("send_image", False) and not route.get("use_visual_decision", False))
-    resp = llm_tools["call_chat"](
-        system_prompt=sys_p,
-        user_text=user_text,
-        model=str(route.get("model") or ""),
-        reasoning_effort=str(route.get("reasoning_effort") or "default"),
-        max_output_tokens=route.get("max_output_tokens"),
-        temperature=route.get("temperature"),
-        send_image=send_img,
-    )
+    call_kwargs = {
+        "system_prompt": sys_p,
+        "user_text": user_text,
+        "model": str(route.get("model") or ""),
+        "reasoning_effort": str(route.get("reasoning_effort") or "default"),
+        "max_output_tokens": route.get("max_output_tokens"),
+        "temperature": route.get("temperature"),
+        "send_image": send_img,
+    }
+    resp = llm_tools["call_chat"](**call_kwargs)
     parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
-    return dict(parsed) if isinstance(parsed, Mapping) else None
+    if isinstance(parsed, Mapping) and parsed.get("type"):
+        return dict(parsed)
+
+    # Thử lại 1 lần (vẫn trong trần 3 calls/bước) nếu model trả JSON lỗi cú pháp hoặc thiếu "type"
+    retry_kwargs = dict(call_kwargs)
+    retry_kwargs["user_text"] = (
+        user_text + "\n\n[NHẮC LẠI ĐỊNH DẠNG]: Chỉ trả về 1 đối tượng JSON hợp lệ có khóa \"type\"."
+    )
+    resp2 = llm_tools["call_chat"](**retry_kwargs)
+    parsed2 = resp2.get("parsed") if isinstance(resp2, Mapping) else None
+    return dict(parsed2) if isinstance(parsed2, Mapping) and parsed2.get("type") else None
