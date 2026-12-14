@@ -5,6 +5,34 @@ from harness.runtime.models_catalog import cheapest_chat_model
 from harness.runtime.types import ModelRoute, Snapshot, StepContext
 
 
+def _infer_context_id(snapshot: Snapshot) -> str | None:
+    """Suy `context_id` thuần từ nhãn WAI-ARIA & văn bản trên trang (không dùng `screen_index`)."""
+    refs = snapshot.get("refs") or []
+    img_count = sum(1 for r in refs if r.get("role") == "img")
+    if img_count >= 4:
+        return "muc_luc"
+
+    parts = [str(snapshot.get("text") or "")]
+    for r in refs:
+        parts.append(str(r.get("name") or ""))
+        parts.append(str(r.get("region") or ""))
+    joined = " ".join(parts).casefold()
+
+    if any(r.get("autocomplete") == "one-time-code" for r in refs) or any(
+        k in joined for k in ("thu ngân", "đặt cọc", "thanh toán", "khay ví", "sổ giao dịch")
+    ):
+        return "thu_ngan"
+    if any(k in joined for k in ("khí áp", "bao gói", "quy chế", "tủ kính")):
+        return "khi_ap"
+    if any(k in joined for k in ("mục lục", "hộp khóa đồng", "cận cảnh ấn bản", "ngăn thẻ đồng", "giá trưng bày")):
+        return "muc_luc"
+    if any(r.get("input_type") == "password" for r in refs) or any(
+        k in joined for k in ("tiền sảnh", "kiểm thẻ", "phiếu hẹn", "mã thành viên")
+    ):
+        return "tien_sanh"
+    return None
+
+
 def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     """Chọn model Gemini từ `harness/runtime/config/models_allowed.json`, khối `context_id` và cờ thị giác `use_visual_decision`.
 
@@ -31,23 +59,73 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     refs = snapshot.get("refs") or []
     img_refs = [r for r in refs if r.get("role") == "img"]
     has_alert = bool(snapshot.get("alerts"))
+    has_invalid = any(bool(r.get("aria_invalid")) for r in refs)
     has_otp_input = any(r.get("autocomplete") == "one-time-code" for r in refs)
     failures = int(ctx.get("consecutive_failures") or 0)
     upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
+    context_id = _infer_context_id(snapshot)
 
-    # [Bước TODO 4.1] — Phát hiện kệ nhiều ảnh thiếu mô tả chữ -> trả `use_visual_decision=True` (và `send_image=True`).
-    # [Bước TODO 4.2] — Chọn `context_id` khớp tiêu đề `## [CONTEXT: <tên>]` trong `harness/SKILL.md` thuần theo nhãn WAI-ARIA.
-    # [Bước TODO 4.3] — Nâng bậc model / `reasoning_effort` ở tình huống rủi ro cao (thu ngân, có alert, lỗi lặp >= 2).
-    _ = (img_refs, has_alert, has_otp_input, failures, upgrade_requested)
+    if len(img_refs) >= 4:
+        return {
+            "model": cheapest_chat_model(),
+            "reasoning_effort": "none",
+            "max_output_tokens": 500,
+            "temperature": None,
+            "send_image": True,
+            "use_visual_decision": True,
+            "context_id": "muc_luc",
+            "subgoal": "đối chiếu kệ ấn bản nhiều ảnh bằng công cụ thị giác",
+            "reason": "phát hiện lưới >= 4 ảnh role=img cần kênh thị giác",
+        }
+
+    if failures >= 2 or upgrade_requested:
+        return {
+            "model": "gemini-3.8-flash",
+            "reasoning_effort": "medium",
+            "max_output_tokens": 1000,
+            "temperature": None,
+            "send_image": False,
+            "use_visual_decision": False,
+            "context_id": context_id,
+            "subgoal": "gỡ lỗi sau thất bại liên tiếp hoặc yêu cầu nâng bậc",
+            "reason": "nâng bậc lên gemini-3.8-flash khi gặp lỗi lặp lại",
+        }
+
+    form_controls = sum(1 for r in refs if r.get("role") in ("combobox", "textbox"))
+    if has_alert or has_invalid or has_otp_input or (context_id in ("khi_ap", "thu_ngan") and form_controls >= 2):
+        return {
+            "model": "gemini-3.5-flash-lite",
+            "reasoning_effort": "low",
+            "max_output_tokens": 800,
+            "temperature": None,
+            "send_image": False,
+            "use_visual_decision": False,
+            "context_id": context_id,
+            "subgoal": "xử lý biểu mẫu nhiều ràng buộc hoặc cảnh báo",
+            "reason": "bước rủi ro cao/cảnh báo dùng model cân bằng gemini-3.5-flash-lite",
+        }
+
+    if context_id in ("khi_ap", "thu_ngan"):
+        return {
+            "model": "gemini-3.1-flash-lite",
+            "reasoning_effort": "low",
+            "max_output_tokens": 600,
+            "temperature": None,
+            "send_image": False,
+            "use_visual_decision": False,
+            "context_id": context_id,
+            "subgoal": "đọc quy chế hoặc thông tin thu ngân",
+            "reason": "bước đọc tài liệu/quy chế dùng gemini-3.1-flash-lite",
+        }
 
     return {
         "model": cheapest_chat_model(),
-        "reasoning_effort": "low",
-        "max_output_tokens": None,
+        "reasoning_effort": "none",
+        "max_output_tokens": 500,
         "temperature": None,
         "send_image": False,
         "use_visual_decision": False,
-        "context_id": None,
-        "subgoal": "",
-        "reason": "naive_baseline: dùng model chat rẻ nhất, chưa bật thị giác kệ ảnh",
+        "context_id": context_id,
+        "subgoal": "điều hướng và đọc nhãn cơ bản",
+        "reason": "bước đơn giản ưu tiên model chat rẻ nhất",
     }
