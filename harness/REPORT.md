@@ -15,7 +15,7 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 ---
 
 - **Tên đội:** SoloLeveling (nhóm 1 thành viên)
-- **Thành viên:** Thành viên 1 *(điền họ tên, email `@vinuni.edu.vn` và mã học viên khớp với `TEAM.md` ở gốc repo)*
+- **Thành viên:** TRAN MINH TAN (`26ai.tantm@vinuni.edu.vn`, MSSV: `2A202603688`) *(khớp với `TEAM.md` ở gốc repo)*
 
 ## 1. Các lựa chọn kiến trúc của đội
 
